@@ -394,3 +394,52 @@ That leaves the 30% gap unattributed, and the honest position is that a rewrite 
 risk attached (fp16 accumulation would have to pass `max|dlogit| <= 1e-3`, which is tight for a 4096-term dot
 product). The next step is measurement, not code: Metal counter samples to say which unit is busy, then a rewrite
 aimed at whatever that says.
+
+---
+
+# Round eight: attributing the cycle without isolated dispatches
+
+`NI_PROFILE` cannot attribute (round six, section 16): it gives every dispatch its own command buffer, so the
+small ones look slow and the numbers imply bandwidth the chip does not have. `NI_DUP=<kernel>` does not have that
+problem — it runs each dispatch of the named kernel twice inside the normal pipeline, so the difference against a
+plain run is that kernel's cost in context. Two runs each, 289 tokens, `--spec 1`, ms per cycle:
+
+| Run | r1 | r2 | Δ |
+|---|---:|---:|---:|
+| baseline | 22.89 | 22.79 | — |
+| + `moe_gate_up_rows_g64` | 27.30 | 27.35 | **4.5** |
+| + `moe_down_rows_g64` | 24.67 | 24.63 | **1.9** |
+| + `qmvs_multi` | 30.59 | 30.82 | **7.9** |
+
+So 62% of a decode cycle is three kernels:
+
+| Kernel | ms/cycle | Share |
+|---|---:|---:|
+| `qmvs_multi` (attention and GDN projections, 4 matrices per call) | 7.9 | 35% |
+| `moe_gate_up_rows_g64` (fused gate+up) | 4.5 | 20% |
+| `moe_down_rows_g64` | 1.9 | 8% |
+| everything else (hyper-connections, GDN scan, attention, LM head, sampling) | 8.5 | 37% |
+
+The dense projections are the largest and the least efficient: about 0.77 GB per cycle over 7.9 ms is 97 GB/s,
+against 129 GB/s for the expert gate/up kernel, which has the same K, the same 4-bit dequant and the same 16 KB of
+weights per threadgroup. That is the one number in this file that points somewhere.
+
+## 18. Staging x in threadgroup memory: tried, worse
+
+The difference between the two kernels is where x comes from. `moe_gu_rows_impl` copies the row into threadgroup
+memory once and both simdgroups read it there; `qmvs_row` has each simdgroup pull x from device memory as it walks
+K, so a threadgroup reads x twice. Staging it for `qmvs_multi` was the obvious next move — `qmvs_multi_stage`, same
+arithmetic, one copy per threadgroup, one barrier.
+
+| Run | r1 | r2 | r3 |
+|---|---:|---:|---:|
+| `qmvs_multi` | 24.30 | 22.85 | 22.84 |
+| `qmvs_multi_stage` | 26.92 | 25.27 | 25.24 |
+
+10% worse. The barrier serialises the two simdgroups that were previously overlapping, and 16 KB of threadgroup
+memory per threadgroup costs occupancy. The cached re-read of x was already cheaper than the staging.
+
+Together with the tiling results in section 15 (2 rows and 8 rows both worse than 4), that is three structural
+changes to this kernel that all lose. The remaining difference between 97 and 129 GB/s is not something this
+codebase can guess its way out of: it needs Metal counter samples to say whether the dense path is waiting on
+memory, on issue, or on the dequantisation itself.

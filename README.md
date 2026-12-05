@@ -35,19 +35,22 @@ union of both rows' experts. At 23.5 ms per cycle that is **107 GB/s, or 70% of 
 
 An earlier version of this file said 86% and concluded the step was bandwidth-bound with nothing left. That was
 arithmetic, not measurement: it divided the per-token weight total by the token rate, counting the dense weights
-once per token when a cycle reads them once for two. The step is **not** saturated, and the per-kernel profile
-says where the gap is — the small-N GEMVs run at 55% while the wide ones reach 90%:
+once per token when a cycle reads them once for two. The step is **not** saturated. Attributing the cycle needs a measurement that does not disturb it: `NI_DUP` runs
+one kernel twice inside the normal pipeline, and the difference against a plain run is its cost in context
+(`NI_PROFILE` cannot do this — it gives every dispatch its own command buffer, and the numbers it produces imply
+bandwidth this chip does not have).
 
-| Kernel | ms/cycle | Share | Achieved |
-|---|---:|---:|---:|
-| `qmvs_multi` (attention projections, shared expert) | 9.07 | 38% | 85 GB/s (55%) |
-| `moe_gate_up_rows_g64` | 4.98 | 21% | 117 GB/s (76%) |
-| `moe_down_rows_g64` | 2.68 | 11% | 108 GB/s (71%) |
-| `hc_down_sk3_n2_b4` + `hc_up_mix4_c4_b4` | 4.10 | 17% | 83 GB/s (54%) |
-| `qmv2_b4_g64_r4` (LM head, N = 248,320) | 2.08 | 9% | 138 GB/s (90%) |
+| Kernel | ms/cycle | Share |
+|---|---:|---:|
+| `qmvs_multi` (attention and GDN projections) | 7.9 | 35% |
+| `moe_gate_up_rows_g64` (gate and up in one pass) | 4.5 | 20% |
+| `moe_down_rows_g64` | 1.9 | 8% |
+| everything else (hyper-connections, GDN, attention, LM head, sampling) | 8.5 | 37% |
 
-(The expert gate/up kernel now walks gate and up in one pass over K, sharing the x preparation: bitwise identical,
-0.85% off the cycle.)
+The dense projections move about 0.77 GB per cycle over 7.9 ms: **97 GB/s**, against 129 GB/s for the expert
+gate/up kernel, which has the same K, the same dequantisation and the same 16 KB of weights per threadgroup. That
+gap is the open question in this tree; the three structural answers tried so far all lose (2 or 8 rows per
+threadgroup instead of 4, and staging x in threadgroup memory, 10% worse).
 
 Two rows against a 2048-wide matrix do not fill ten GPU cores; the LM head reaches 90% because its N is two
 orders of magnitude wider. Splitting K across more threadgroups is the obvious fix and is not in this tree yet.
