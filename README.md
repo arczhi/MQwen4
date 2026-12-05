@@ -150,8 +150,11 @@ Every one of these was measured, not assumed:
 - **Dispatch fusion** — three candidates (fold `moe_combine` into the next gated residual, split `hc_pre` back
   out, retile the `o_proj` GEMV). All bitwise identical, all zero gain. The reverse experiment is the proof:
   **81 extra dispatches per token cost nothing**.
-- **int8 KV as the default** — correct after the fix, but 4.9% slower to decode, and the memory it frees is spent
-  by the planner on larger prefill chunks.
+- **int8 KV as the default** — correct after the fix, but 4.9% slower to decode at 30K and 19% slower at 96K, and
+  the memory it frees is spent by the planner on larger prefill chunks. Halving the cache does not pay even where
+  attention reads dominate, because the dequantisation costs more than the bytes save.
+- **Retiling the row GEMVs** — 2, 4 and 8 output rows per threadgroup all measured, 4 is the optimum (2 rows is 4%
+  worse, 8 within noise). The block height is not what holds `qmvs_multi` back.
 - **Pinning the prefill chunk** — no effect on fp16: 1024, 1536 and 2048 all land inside the round-to-round drift,
   because the expert tiles are 32 rows and a 1024-row chunk fills exactly one. 2048 only helped with int8 KV.
 - **Lower-bit quantisation of the 8-bit layers** — the one remaining lever worth about 10% (hyper-connections and

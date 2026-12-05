@@ -306,3 +306,58 @@ answer and is the one substantial piece of work left in this tree.
 
 That is the honest state: decode has roughly 25-30% of headroom at short context, the mechanism is understood, and
 it is a kernel job rather than a knob.
+
+---
+
+# Round six: the config space is closed, and so is the profiler (2026-12-05)
+
+Three more attempts, all negative. They are recorded because each one removes a hypothesis that looks reasonable
+from the outside.
+
+## 14. int8 KV loses at long context too
+
+The case for int8 KV was that attention reads grow with context, so halving the row should pay more at 96K than at
+3K. It does not. 95,888 tokens, 300 output tokens, one server per case, 60 s of cooldown between cases:
+
+| Configuration | Prefill | Decode |
+|---|---:|---:|
+| fp16 KV, auto chunk | **132.1 s** | **56.9 tok/s** |
+| int8 KV, auto chunk | 137.0 s | 45.8 |
+| int8 KV, chunk 2048 | 143.3 s | 42.8 |
+| fp16 KV, chunk 2048 | 149.7 s | 42.9 |
+
+The cases ran in that order, so the chip heats through them and the decode column is confounded (the first and the
+last are the same configuration and differ by 25%). The prefill column is not: int8 is 3.7% slower than fp16 with
+the same planner, and pinning 2048 rows costs 13% at this length on fp16. Both readings agree with the 30K
+measurement from round four — int8 KV buys capacity, never speed — so `NI_KV_I8` stays opt-in and nothing in the
+launcher changes.
+
+## 15. The 4-row block is the optimum, in both directions
+
+Round four measured 8 rows per threadgroup as slightly worse. The opposite direction was untested, and it is the
+one the profile suggests: if the small-N GEMVs are short of parallelism, thinner blocks should help.
+
+| Rows per threadgroup | ms/cycle (three alternating rounds) |
+|---|---:|
+| 2 | 27.51, 24.64, 24.64 |
+| **4 (the default)** | **32.74, 23.77, 23.72** |
+| 8 | 23.55, 24.36, 23.66 |
+
+(The 32.74 and 27.51 are cold first runs; the medians are 24.64 against 23.72.) Two rows is 4% worse, eight rows is
+within noise of worse. The tiling is already at its optimum, so the 55% that `NI_PROFILE` reports for `qmvs_multi`
+is not a tiling problem.
+
+## 16. What that means: NI_PROFILE cannot attribute the missing 30%
+
+The decode profile says `qmvs_multi` moves about 20 MB per call in 106 us, which is 190 GB/s — above this Mac's
+153 GB/s peak. That is impossible, and it is the same trap round four fell into with `qmv2_b4_g64_r2`: an isolated
+dispatch is timed with its own start and end, so small kernels look slow and the arithmetic that follows from those
+timings does not hold.
+
+What does hold is the end-to-end number: 2.5 GB per 23.5 ms cycle is 107 GB/s, 70% of peak. The 30% is real, but
+attributing it needs GPU counters (Metal's `MTLCounterSampleBuffer`), not a per-dispatch wall clock. Until this tree
+has that, any "kernel X is at 55%" claim in it should be read as a hypothesis, not a measurement.
+
+What is left is therefore one job, not several: replace the 4-bit dequant in the row GEMVs with something that does
+fewer ALU operations per weight — fp16 pairs, or a tensor_ops MMA path with dequantised tiles in shared memory —
+and verify it against `tuning/quality.py` before believing it.
