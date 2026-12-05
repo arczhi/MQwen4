@@ -197,3 +197,76 @@ python3 tuning/bench.py --label chunk2048 --ctx-chars 380000 --out-tokens 1 --co
 `bench.py` starts one server per case and kills it afterwards, so cases share no prefix cache, no thermal history and
 no memory plan. Prompts carry a random salt for the same reason: without it a repeated prompt is served from the SSD
 prefix cache and prefill looks impossibly fast.
+
+---
+
+# Round five: where a prefill goes, and what the cache is worth (2026-12-05)
+
+## 9. The chunk size is not the lever, and the reason is 32
+
+An earlier round concluded that pinning 2048 rows was worth 17% of prefill. That was measured with int8 KV and it
+does not survive on the default fp16 configuration. The mechanism is in the kernel selection, not in the chunking:
+the routed experts' prefill GEMMs land on `qrm_gu` / `qrm_dn`, whose tiles are 32 rows (`NI_MOE_QMR: MoE prefill
+expert GEMMs qrm_gu/qrm_dn, 32-row tiles` in the startup log). A chunk of T rows hands each of 256 experts
+T * 8 / 256 = T / 32 rows, so a 1024-row chunk fills exactly one 32-row tile per expert: no padding, nothing for a
+bigger chunk to recover. The 64-row tile that motivated the old advice belongs to the `qmtm_*` path, which this
+model does not take.
+
+Measured at 51.5K tokens, two interleaved rounds, 40 s of cooldown, one server per case:
+
+| Chunk | Round 1 | Round 2 |
+|---|---:|---:|
+| auto (1024) | 63.2 s | 67.8 s |
+| 1536 | 63.9 s | 67.1 s |
+| 2048 | 65.1 s | 71.0 s |
+
+The spread between configurations is smaller than the drift between rounds, so the honest reading is that they are
+identical. Nothing is pinned in the launcher.
+
+## 10. Where a 20K prefill actually goes
+
+`NI_PROFILE=1`, one chunk, 20,000 tokens, 605.7 tok/s:
+
+| Kernel | Share |
+|---|---:|
+| `qmt_m128_n64` (dense GEMM on tensor_ops) | 25.6% |
+| `attn_sparse_rows` | 17.2% |
+| `qmtm_gu_m64_n64` + `qmtm_dn_m64_n64` (routed experts) | 19.3% |
+| `attn_prefill11m` | 8.0% |
+| `hc_pre_h` + `hc_mix_h` | 7.8% |
+| `gdn_step_parr4_l16` + `gdn_prep_par` + `gdn_gnorm_sg` | 8.2% |
+| `qsa_score` + `qsa_select` + `qsa_select_mask` | 5.1% |
+| `moe_combine` | 2.1% |
+
+Round four's caveat still applies: these are isolated-dispatch timings and they overstate the small kernels. The
+useful part is the ordering — the routed experts are a fifth of a prefill, the dense GEMMs and attention are half,
+and the glue is not where the time is. There is no single kernel at 3x its achievable rate to go after.
+
+## 11. The prefix cache is worth 650x on the second turn
+
+A 60,835-token first turn costs 109.9 s of prefill. The next turn of the same conversation sends 60,855 tokens,
+60,831 of them already cached:
+
+```
+turn 1   prompt 60835 (cached     0)   in 109872 ms   120 tokens in 3085 ms (38.8 tok/s)
+turn 2   prompt 60855 (cached 60831)   in    168 ms   120 tokens in 3667 ms (32.5 tok/s)
+fresh    prompt 60839 (cached     0)   in 111495 ms   120 tokens in 2690 ms (36.2 tok/s)
+```
+
+0.17 s against 110 s, and the third case confirms the cache is what did it: a prompt of the same size with a
+different first token pays the full price again.
+
+Two things follow. First, a conversation should stay inside one server process. Second, `--disk-cache` (auto by
+default, 12 GB on this machine in `~/.cache/kapitsa/prefix-cache`) is what makes a restart cheap: the weights
+re-wire in 3.6 s and the conversation's prefix is still on disk.
+
+Note also the decode rate in those lines: 32-39 tok/s, not the 56.5 measured on a cold chassis at the same context.
+110 s of prefill at full load is enough for a fanless M5 to lose a third of its clock. Every "long context is slow"
+report in this repository is partly this.
+
+## 12. The launcher now refuses to start short of memory
+
+The weights (20.5 GB) plus the 150k KV cache (3.9 GB) want 24.4 GB. Starting below that does not fail cleanly:
+macOS swaps, the weights lose their wired status, decode drops to 22-28 tok/s and the machine becomes sluggish.
+`run-m5air.sh` now sums free + inactive + speculative pages and refuses below 21 GB, warns below 24 GB, refuses to
+start a second copy (which would need another 24 GB) and notes swap already in use.

@@ -40,16 +40,25 @@ including the runs that went nowhere.
 
 ### Decode
 
+600-token outputs, temperature 0, one server per case, 60 s of cooldown between runs, `--spec 1` (the default in
+this tree). Prose prompts, not synthetic ids: random ids make the MTP head look better than it is, because the
+model degenerates into repetition and every draft gets accepted (that measurement reads 79 tok/s at 289 tokens).
+
 | Context | Output | Decode |
 |---:|---:|---:|
-| 289 | 600 | **66.6 tok/s** |
-| 51K | 600 | **51.4 tok/s** |
-| 96K | 600 | **35.1 tok/s** |
+| 302 | 600 | **67.5 tok/s** |
+| 51K | 600 | **56.5 tok/s** |
+| 96K | 600 | **36.7 tok/s** |
+
+Heat moves these by about 15% either way; the same 51K case has read 49.4 on a hot chassis and 56.5 after a
+cooldown. Treat them as a ceiling for a cold machine, not a constant.
 
 Two conditions matter more than the context length:
 
 - **Outputs longer than about 1,500 tokens settle at 36–40 tok/s** whatever the context, because a fanless M5
   loses roughly 30% of its sustained clock after about 55 seconds at full load. This is thermal, not software.
+- **Decode right after a long prefill is 32–38 tok/s**, not the numbers above: 110 s of prefill at full load is
+  already enough to cost a third of the clock.
 - **If the weights stop being wired, decode falls to 22–28 tok/s.** macOS unpins the 20.5 GB under memory
   pressure and every token then re-reads weight pages from the SSD. The server logs
   `memory pressure warning: the weights are no longer kept wired while idle` when this happens. Restarting the
@@ -57,8 +66,39 @@ Two conditions matter more than the context length:
 
 ### Prefill
 
-78,227-token prompt, 150k context, fp16 KV: **108.9 s** (718 tok/s) with the planner's own 1024-row chunks.
-Forcing 2048 rows on fp16 is slower (119.5 s); 2048 only wins with int8 KV (105.9 s).
+| Prompt | Prefill | Rate |
+|---:|---:|---:|
+| 51,488 | 65.5 s | 786 tok/s |
+| 95,888 | 163.0 s | 588 tok/s |
+
+The chunk size does not matter in this configuration, and the reason is in the kernel selection: the routed
+experts' prefill GEMMs land on `qrm_gu` / `qrm_dn`, whose tiles are **32 rows** (`NI_MOE_QMR` in the startup log).
+A 1024-row chunk hands each of 256 experts `1024 × 8 / 256 = 32` rows — exactly one tile, nothing to pad. Measured
+at 51.5K tokens over two interleaved rounds with 40 s of cooldown:
+
+| Chunk | Round 1 | Round 2 |
+|---|---:|---:|
+| auto (1024) | 63.2 s | 67.8 s |
+| 1536 | 63.9 s | 67.1 s |
+| 2048 | 65.1 s | 71.0 s |
+
+The spread between configurations is smaller than the drift between rounds, so they are the same. An earlier
+version of this file recommended pinning 2048 rows; that was measured with int8 KV and does not hold on fp16.
+
+### Prefix cache
+
+This is the number that decides how the engine feels in use, and it is not a tok/s figure. A 60,835-token first
+turn costs 109.9 s of prefill. The next turn of the same conversation sends 60,855 tokens, of which 60,831 are
+already in the cache:
+
+```
+turn 1   prompt 60835 (cached     0)   109872 ms
+turn 2   prompt 60855 (cached 60831)      168 ms
+```
+
+0.17 s instead of 110 s. So keep a conversation inside one server process — and note that `--disk-cache` is on by
+default (12 GB here, in `~/.cache/kapitsa/prefix-cache`) and survives restarts, which is what makes the 3.6 s
+re-wire after a memory-pressure episode cheap.
 
 ### Speculative decoding
 
@@ -71,15 +111,16 @@ weights — so on a bandwidth-bound MoE the extra row costs more than the extra 
 | ~3K | 65.0 tok/s | **72.7 tok/s** (+11.8%) | byte-identical |
 | 51K | 47.6 tok/s | **49.4 tok/s** | byte-identical |
 
-Depth 3 and 4 are slower still (53.3 and 34.4 tok/s) and stop reproducing the same text, so they are not offered.
-This tree defaults to depth 1; `--spec 2` restores upstream's behaviour.
+These are the A/B figures, measured before depth 1 became the default; the decode table above is the shipped
+configuration. Depth 3 and 4 are slower still (53.3 and 34.4 tok/s) and stop reproducing the same text, so they
+are not offered. `--spec 2` restores upstream's behaviour.
 
 ## What changed from upstream
 
 | Change | File | Effect |
 |---|---|---|
 | `NI_KV_I8=1` no longer crashes on a multi-chunk prompt: the Qwen4 sparse-attention kernels read rows through `kv_int8.h` instead of assuming 256 halves | `src/kernels/qwen4.metal` | correctness only; int8 KV is **not** faster (decode −4.9%) and stays opt-in. Sent upstream as [PR #1504](https://github.com/nace-ai/kapitsa/pull/1504) |
-| Default MTP draft depth 2 → 1 | `src/model/qwen4_exp.h` | +11.8% decode at short context, byte-identical output |
+| Default MTP draft depth 2 → 1 | `src/model/qwen4_exp.h` | +11.8% decode at short context, +10% at 51K, byte-identical output |
 | `tuning/`: harness, quality gate, results | `tuning/` | not part of the binary |
 
 ### What was tried and rejected
@@ -94,8 +135,8 @@ Every one of these was measured, not assumed:
   **81 extra dispatches per token cost nothing**.
 - **int8 KV as the default** — correct after the fix, but 4.9% slower to decode, and the memory it frees is spent
   by the planner on larger prefill chunks.
-- **Pinning the prefill chunk** — 2048 rows is right for int8 KV, wrong for fp16; the planner's choice is already
-  the fast one for this configuration.
+- **Pinning the prefill chunk** — no effect on fp16: 1024, 1536 and 2048 all land inside the round-to-round drift,
+  because the expert tiles are 32 rows and a 1024-row chunk fills exactly one. 2048 only helped with int8 KV.
 - **Lower-bit quantisation of the 8-bit layers** — the one remaining lever worth about 10% (hyper-connections and
   the shared expert are 8-bit and account for 207 MB of the 1.974 GB per token), and it was **not** done: it trades
   quality, and the hyper-connections are the residual path. Speed is not worth it here.
@@ -128,7 +169,14 @@ Then:
 ```
 
 That is the whole supported path: 150k context, one slot, no idle unload, draft depth 1, loopback only. It prints
-its timings to the terminal and stops on Ctrl-C. Under the hood it is:
+its timings to the terminal and stops on Ctrl-C.
+
+Before starting it measures available memory (free + inactive + speculative pages) and **refuses to run below
+21 GB**, warning below 24 GB. The weights and the 150k KV cache want about 24.4 GB, and starting short of that
+does not fail cleanly: macOS swaps, unpins the weights, decode falls to 22–28 tok/s and the whole machine gets
+sluggish. It also refuses to start a second copy, which would need another 24 GB, and notes swap already in use.
+
+Under the hood it is:
 
 ```bash
 ./build/kapitsa serve \
