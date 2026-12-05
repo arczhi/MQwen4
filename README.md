@@ -44,8 +44,15 @@ bandwidth this chip does not have).
 |---|---:|---:|
 | `qmvs_multi` (attention and GDN projections) | 7.9 | 35% |
 | `moe_gate_up_rows_g64` (gate and up in one pass) | 4.5 | 20% |
+| `hc_down_sk3` + `hc_up_mix4` (hyper-connections) | 3.6 | 16% |
 | `moe_down_rows_g64` | 1.9 | 8% |
-| everything else (hyper-connections, GDN, attention, LM head, sampling) | 8.5 | 37% |
+| `gdn_step_verify_sg` | 0.7 | 3% |
+| everything else (attention, router, top-k, LM head, sampling) | ~4.1 | 18% |
+
+These are `NI_DUP` differences, which is what removing a dispatch would actually save — a lower bound for anything
+that overlaps a neighbour (duplicating the 286 MB LM head costs 0.04 ms, because the copy runs underneath other
+work). The hyper-connections are 162 dispatches of about 25 us over 1 MB matrices: latency-bound by shape, and
+`hc_up` reads what `hc_down` wrote, so the pair cannot be merged.
 
 The dense projections move about 0.77 GB per cycle over 7.9 ms: **97 GB/s**, against 129 GB/s for the expert
 gate/up kernel. In isolation the same kernel runs at 64.5 GB/s with 64 threads a threadgroup and 131.4 with 128

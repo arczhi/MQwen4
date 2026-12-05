@@ -553,3 +553,65 @@ run because that is the only in-pipeline measurement the API leaves.
 
 The code was written, compiled and removed again; nothing in the tree changed. What remains for the 30% is the
 quality trade in section 22, or accepting the current 70%.
+
+---
+
+# Round twelve: the rest of the cycle, and two corrections
+
+Section 19 attributed 62% of a decode cycle to three kernels. The other 38% is now measured the same way (`NI_DUP`,
+289 tokens, `--spec 1`, base 22.75 ms/cycle, two rounds where a number mattered):
+
+| Kernel | ms/cycle | Share |
+|---|---:|---:|
+| `qmvs_multi` (attention and GDN projections) | 7.9 | 35% |
+| `moe_gate_up_rows_g64` (fused gate+up) | 4.5 | 20% |
+| `hc_down_sk3_n2_b4` | 1.90 | 8% |
+| `moe_down_rows_g64` | 1.90 | 8% |
+| `hc_up_mix4_c4_b4` | 1.74 | 8% |
+| `gdn_step_verify_sg` | 0.68 | 3% |
+| `qmvr_multi_t2` | 0.31 | 1.4% |
+| `attn_rows_partial` | 0.18 | 0.8% |
+| `moe_topk256_rows` | 0.10 | 0.5% |
+| `moe_combine` | 0.04 | 0.2% |
+| `qmv2_b4_g64_r4` (LM head) | 0.04 | — (see below) |
+| not individually measured (attention prep, sampling, embeddings, GDN prep, …) | ~4.3 | 19% |
+
+## 23. Correction: `hc_act_h` does not run in a decode step
+
+The plan after round twelve's table was to fold `hc_act_h` into the down projection's epilogue and take 0.70 ms off
+the cycle. That number came from `NI_DUP=hc_act_h`, and it is wrong: the kernel is in the *prefill* path
+(`enc_gr_prefill`). In a decode step the activation is already inside `hc_up_mix4_c4_b4` — the isolated profile's
+decode table has no `hc_act` row at all, and `NI_DUP` was picking up the prompt's prefill dispatches, which run
+before the timed loop.
+
+The error was reading a prefill profile table and a decode profile table as if they were the same list. They are
+printed back to back by `NI_PROFILE` and only the header distinguishes them.
+
+## 24. Correction: `NI_DUP` undercounts kernels that overlap
+
+Duplicating the LM head costs 0.04 ms. The LM head reads 286 MB per cycle, and the isolated profile times it at
+2.08 ms, so 0.04 cannot be its cost: the second copy runs underneath other work. `NI_DUP` measures the *marginal*
+cost of a dispatch in the pipeline, which is what a removal would save — but it is not the kernel's occupancy, and
+for anything that overlaps a neighbour the two differ by a lot.
+
+So the table above is a lower bound on the LM head and on anything else that hides under a neighbour, and the
+"62%" of section 19 is a floor rather than a total.
+
+## 25. What this closes
+
+Small-kernel fusion was the last idea with a mechanism behind it. With the corrected numbers it is worth this:
+
+| Candidate | ms/cycle | Mergeable? |
+|---|---:|---|
+| `qmvr_multi_t2` (router GEMV) | 0.31 | with the top-k that follows it |
+| `attn_rows_partial` + reduce | 0.18 | internally |
+| `moe_topk256_rows` | 0.10 | into the router |
+| `moe_combine` | 0.04 | measured at zero gain in round seven |
+| `hc_down` + `hc_up` | 3.64 | **no** — up reads down's output |
+
+0.6 ms of candidates, and merging only removes the dispatch (a few microseconds each), not the work. That is about
+1-2% for several new kernel variants, which is the opposite of what this tree is for.
+
+The 3.6 ms of hyper-connections is 162 dispatches of 25 us over 1 MB matrices: latency-bound by shape, not by code.
+With no dispatch-level counter sampling on this GPU (section 21), there is no instrument left that can say what to
+change inside them.
