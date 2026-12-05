@@ -530,3 +530,26 @@ The engine runs at 70% of this Mac's bandwidth in a decode cycle and at 786 tok/
 tensor_ops tile already in use. What is left is either a quality trade (4-bit for the 8-bit hyper-connections and
 shared expert, about 10% of the bytes) or a scheduling problem that needs counter samples to state precisely. Both
 are decisions for the owner of the machine, not something to slip into a commit.
+
+---
+
+# Round eleven: this GPU cannot timestamp a dispatch
+
+The plan for the remaining 30% was Metal counter samples: timestamp every dispatch inside the command buffer it
+really runs in, so the numbers are in-pipeline and can say whether the dense projections are waiting on memory or
+on issue. The implementation is small — a `MTLCounterSampleBuffer`, a sample before each `dispatchThreadgroups`, a
+resolve pass at commit, and a completed handler that scales the deltas to the command buffer's own GPU duration (so
+the unit of the timestamp counter never enters the arithmetic).
+
+It cannot run here. `[device supportsCounterSampling:MTLCounterSamplingPointAtDispatchBoundary]` is **false** on this
+M5 Air. The device reports exactly one supported sampling point, `MTLCounterSamplingPointAtStageBoundary`, and one
+counter set, `timestamp`. A stage boundary is between passes: a compute pass is one encoder, and a decode cycle is
+one encoder, so the finest resolution available is the whole cycle — which `Encoder::gpu_ms()` already reports.
+
+That is the third instrument to fail on this problem, and the most fundamental: per-dispatch GPU timestamps do not
+exist on this hardware. It also explains why the engine measures the way it does — `NI_PROFILE` puts each dispatch
+in its own command buffer because there is no way to sample inside one, and `NI_DUP` differences against a plain
+run because that is the only in-pipeline measurement the API leaves.
+
+The code was written, compiled and removed again; nothing in the tree changed. What remains for the 30% is the
+quality trade in section 22, or accepting the current 70%.
