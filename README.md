@@ -48,9 +48,12 @@ bandwidth this chip does not have).
 | everything else (hyper-connections, GDN, attention, LM head, sampling) | 8.5 | 37% |
 
 The dense projections move about 0.77 GB per cycle over 7.9 ms: **97 GB/s**, against 129 GB/s for the expert
-gate/up kernel, which has the same K, the same dequantisation and the same 16 KB of weights per threadgroup. That
-gap is the open question in this tree; the three structural answers tried so far all lose (2 or 8 rows per
-threadgroup instead of 4, and staging x in threadgroup memory, 10% worse).
+gate/up kernel. In isolation the same kernel runs at 64.5 GB/s with 64 threads a threadgroup and 131.4 with 128
+(`tools/bench_qmvs.cpp`) — the cost scales with threadgroups, not bytes — but 128 threads is **4% slower in the
+cycle**, because small threadgroups are what let the GPU cover each other's memory latency. Five structural changes
+to this kernel have now been measured in place (2 or 8 rows per threadgroup, staged x, the pair kernel, 128
+threads) and all of them lose. The remaining 30% is a scheduling problem, not a kernel one: decode runs a single
+chain, so nothing overlaps it the way prefill's two-chain `play_pair` does.
 
 Two rows against a 2048-wide matrix do not fill ten GPU cores; the LM head reaches 90% because its N is two
 orders of magnitude wider. Splitting K across more threadgroups is the obvious fix and is not in this tree yet.

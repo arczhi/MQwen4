@@ -443,3 +443,55 @@ Together with the tiling results in section 15 (2 rows and 8 rows both worse tha
 changes to this kernel that all lose. The remaining difference between 97 and 129 GB/s is not something this
 codebase can guess its way out of: it needs Metal counter samples to say whether the dense path is waiting on
 memory, on issue, or on the dequantisation itself.
+
+---
+
+# Round nine: the kernel in isolation is 2x slower than it needs to be, and that does not help
+
+The in-context numbers (section 18) leave one question: is `qmvs_multi` slow because of what it does, or because of
+what runs beside it? `tools/bench_qmvs.cpp` answers it by running the kernel on synthetic data of the same shapes,
+60 dispatches back to back, with nothing else in flight.
+
+| Shape | Rows (R) | Threads/tg | ms/dispatch | Weights/s |
+|---|---:|---:|---:|---:|
+| 8192 x 4096 (q_proj) | 2 | 64 | 0.260 | 64.5 GB/s |
+| 8192 x 4096 (q_proj) | 2 | **128** | **0.128** | **131.4 GB/s** |
+| 8192 x 4096 (q_proj) | 2 | 256 | 0.245 | 68.5 GB/s |
+| 8192 x 4096 (q_proj) | 1 | 64 | 0.134 | 125.2 GB/s |
+| 2048 x 8192 (o_proj) | 2 | 64 | 0.064 | 131.1 GB/s |
+
+Two things fall out. The cost scales with the number of threadgroups, not with the bytes: the same work in 1024
+threadgroups takes 0.134 ms and in 2048 takes 0.260, and four simdgroups a threadgroup halves it again. And the
+threadgroup is the unit of that cost, not the work inside it — a threadgroup carries 16 KB either way.
+
+So the dense projections looked like a 2x win waiting to happen, and the fix was one number: dispatch 128 threads
+and halve the threadgroup count.
+
+| Run | tg 64 | tg 128 |
+|---|---:|---:|
+| r1 | 22.76 | 23.69 |
+| r2 | 22.78 | 23.51 |
+| r3 | 22.84 | 24.38 |
+
+4% worse in the real cycle. The isolated benchmark and the pipeline disagree, and the pipeline is the one that
+matters: 64-thread threadgroups are small enough that many are resident at once, so a threadgroup whose weights are
+still in flight is covered by others. In isolation there is nothing to cover it with, so the turnover shows up; in
+the cycle it is already hidden, and doubling the work per threadgroup only costs occupancy.
+
+That is the third lesson of this kind in this file. `NI_PROFILE` overstated small kernels (rounds four and six);
+this overstated a real inefficiency the other way, by measuring a kernel with no neighbours. Neither is a
+substitute for the cycle itself, and the only instrument that has not lied so far is `NI_DUP`'s difference against
+a plain run.
+
+## 19. Where that leaves the 30%
+
+Five structural changes to the dense projections have now been measured in the cycle: 2 and 8 output rows per
+threadgroup (worse), x staged in threadgroup memory (10% worse), the pair kernel for a 2-row verify (2% worse), and
+128 threads per threadgroup (4% worse). Each of them helps or looks like it should help in isolation. None of them
+survives the pipeline.
+
+The conclusion this file can defend: at ~70% of peak, the remaining 30% is not in any single kernel's code. It is in
+how the kernels are scheduled against each other — which is what the engine's Tape / `play_pair` machinery already
+does for prefill (two dependent chains side by side, a latency-bound step waiting under a GEMM step). Decode runs
+one chain, so nothing overlaps it. Making the two verify rows into two chains is the one idea here that has not been
+tried, and it is a scheduling change, not a kernel one.
