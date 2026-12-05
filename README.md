@@ -103,7 +103,11 @@ Two conditions matter more than the context length:
 | Prompt | Prefill | Rate |
 |---:|---:|---:|
 | 51,488 | 65.5 s | 786 tok/s |
-| 95,888 | 163.0 s | 588 tok/s |
+| 95,888 | 132.1 s | 726 tok/s |
+
+Both from a cool chassis. Heat moves prefill more than anything else in this file, because it runs the GPU flat out
+for a minute or more: after the chip has been busy, the 95,888-token prompt has taken 163 s (588 tok/s) instead of
+132 s, and a 60,835-token one 109.9 s (554 tok/s). That is 23% apart with nothing changed but the temperature.
 
 The chunk size does not matter in this configuration, and the reason is in the kernel selection: the routed
 experts' prefill GEMMs land on `qrm_gu` / `qrm_dn`, whose tiles are **32 rows** (`NI_MOE_QMR` in the startup log).
