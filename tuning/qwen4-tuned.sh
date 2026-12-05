@@ -27,18 +27,21 @@ mkdir -p "$LOG_DIR"
 # ---- the flags that survived the measurements ----
 # 1) --idle-unload 0: the default (auto) releases the 20.5 GB of weights from the GPU after ten idle minutes under
 #    memory pressure; the next request reads them again and rebuilds 97 pipelines. A day of logs had 2 unloads and 11
-#    reloads. This is the only change that is reproducibly worth it.
-# 2) --slots 1: each slot holds its own KV, and on 32 GB a second slot buys no throughput.
-# 3) --mem-budget: left at the default. Raising it to 29 GB makes the planner pick 4224-row chunks and a 95K prefill
+#    reloads. It does not raise decode, it removes a 3.6 s stall.
+# 2) --spec 1: one MTP draft, not two (the default this tree now ships). A verify of R rows routes each row to its
+#    own 8 experts, so depth 2 reads the union over 3 rows against depth 1's 2: 65.0 -> 72.7 tok/s at short context,
+#    47.6 -> 49.4 at 51K, byte-identical text. Depth 3 and 4 are slower and change the output.
+# 3) --slots 1: each slot holds its own KV, and on 32 GB a second slot buys no throughput.
+# 4) --mem-budget: left at the default. Raising it to 29 GB makes the planner pick 4224-row chunks and a 95K prefill
 #    goes from 142.0 s to 158.1 s.
-# 4) --prefill-chunk: left at the planner's choice. On the default fp16 KV it picks 1024 rows because 2048-row
+# 5) --prefill-chunk: left at the planner's choice. On the default fp16 KV it picks 1024 rows because 2048-row
 #    buffers would not leave a full 150k conversation in the budget, and 1024 is also the fastest here: 108.9 s
 #    against 119.5 s for 2048 on a 78K prompt. Pinning 2048 only pays with NI_KV_I8=1 (105.9 s vs 137.5 for 1024).
-# 5) --disk-cache: left at auto (about 11.4 GiB). It keeps the prefix cache across processes, so from the second
+# 6) --disk-cache: left at auto (about 11.4 GiB). It keeps the prefix cache across processes, so from the second
 #    request of a session the prefill is nearly free.
-# 6) NI_KV_I8: not set. The chunked-prefill crash is fixed, but decode is 4.9% slower and the planner spends the
+# 7) NI_KV_I8: not set. The chunked-prefill crash is fixed, but decode is 4.9% slower and the planner spends the
 #    freed memory on 4224-row chunks, which is 20% slower than 2048. With NI_KV_I8=1, also pin --prefill-chunk 2048.
-# 7) NI_ANE_PROJ: not set. Qwen4's dense projections (1.20B parameters over the model) do run on the Neural Engine,
+# 8) NI_ANE_PROJ: not set. Qwen4's dense projections (1.20B parameters over the model) do run on the Neural Engine,
 #    a load-time check puts them at 1.20% error and the answers are right, but they are 10% of a prefill and the M5's
 #    GPU matrix units run them at the same speed, so there is no end-to-end gain.
 
@@ -52,7 +55,7 @@ done
 
 ARGS=(serve --model "$MODEL_DIR" --model-id "$MODEL_ID"
       --host 127.0.0.1 --port "$PORT"
-      --context "$CONTEXT" --slots 1 --idle-unload 0 --local)
+      --context "$CONTEXT" --slots 1 --idle-unload 0 --spec 1 --local)
 
 if lsof -nP -iTCP:$PORT -sTCP:LISTEN >/dev/null 2>&1; then
   echo "port $PORT is taken:"; lsof -nP -iTCP:$PORT -sTCP:LISTEN | tail -n +2; exit 1

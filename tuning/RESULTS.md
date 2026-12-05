@@ -116,7 +116,28 @@ overlap). At these lengths a step is bound by the expert weights, so halving the
 What the smaller rows buy is room, and by default the planner spends it on bigger prefill chunks (section 3), which
 is why `NI_KV_I8` stays off in the launcher.
 
-## 5. The Neural Engine on the projections
+## 5. Speculative depth: one draft, not two
+
+`Qwen4Exp` overrode the base class's MoE default and drafted two tokens per cycle. A verify of R rows routes each
+row to its own 8 of 256 experts, so the weights a cycle reads are the union over its rows: depth 2 verifies three
+rows against depth 1's two. On a step that already runs at 86% of this Mac's bandwidth, that union costs more than
+the extra accepted token returns.
+
+Measured at temperature 0 on this pack, prose prompts, 400 tokens:
+
+| Context | Depth 2 | Depth 1 | Output |
+|---|---:|---:|---|
+| ~3K | 65.0 tok/s | **72.7 tok/s** (+11.8%) | byte-identical |
+| 51K | 47.6 tok/s | **49.4 tok/s** | byte-identical |
+
+Depth 3 and 4 are slower still (53.3 and 34.4 tok/s) and stop reproducing the same text, so they are not options.
+The base class already defaults MoE to 1 for this reason (`qwen35.h`); this backend predates that note. The gain is
+smaller at 51K because the attention reads grow with the context and dilute the expert saving.
+
+`tuning/spec-ab.py` reproduces the table. It starts a server per depth and compares the returned text, not only the
+logits, because a depth that changes the output is not a speedup.
+
+## 6. The Neural Engine on the projections
 
 Worth trying because Qwen4's dense projections (qkv, z, q, k, v) are 1.20B parameters across the model, more than
 the 1.01B of experts a token activates. `NI_ANE_PROJ=1` builds two ANE lanes for a MoE model, puts `qkv + z` of the
@@ -131,7 +152,7 @@ It does not help. A 30,900-token prompt (997-row chunks): GPU projections 37,020
 117-121 ms per chunk, 3.7 s of a 37.6 s prefill, 10%. The other 90% is the expert gather, and the M5's GPU matrix
 units run these GEMMs at the same speed as the ANE.
 
-## 6. Dispatch fusion: three negative results
+## 7. Dispatch fusion: three negative results
 
 `tuning/quality.py` is the gate every one of these had to pass first. The engine is deterministic (two runs of the
 same configuration give bitwise identical logits), so the gate can ask for exact equality rather than "looks fine":
@@ -153,7 +174,7 @@ The one lever left is reading fewer bytes: the hyper-connection down/up pair (81
 shared expert (8-bit g64, 91 MB) would drop to 176 MB and 48 MB at 4 bits, 207 MB per token or -10.5%, about +12% in
 theory (65 -> 73 tok/s). Both sit on the residual trunk, so this trades quality for speed; it is not done here.
 
-## 7. Reproducing
+## 8. Reproducing
 
 ```bash
 # the launcher (foreground; Ctrl-C stops it)
