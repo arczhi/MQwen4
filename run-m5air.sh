@@ -20,13 +20,15 @@ if [[ ! -f "$MODEL/config.json" ]]; then
   exit 1
 fi
 
-# 20.5 GB of weights stay resident and the 150k KV cache takes 3.9 GB, so a run
-# needs about 24.4 GB. Starting below that does not fail cleanly: macOS starts
-# swapping, unpins the weights, decode falls from 50-72 tok/s to 22-28, and the
-# whole machine gets sluggish. Refuse rather than degrade.
+# 20.5 GB of weights stay resident and the 150k KV cache takes 3.9 GB, so a run needs about 24.4 GB. Starting short
+# of that does not fail cleanly: macOS starts swapping, unpins the weights, decode falls from 50-72 tok/s to 22-28,
+# and the whole machine gets sluggish. The gate is the system's own pressure reading, not a page count: macOS keeps
+# active pages busy with file cache, so free + inactive + speculative reads low (19 GB on an idle 32 GB Mac) while
+# memory_pressure reports 90% free.
+free_pct=$(memory_pressure 2>/dev/null | sed -n 's/.*free percentage: \([0-9]*\)%.*/\1/p')
 page=$(vm_stat | sed -n 's/.*page size of \([0-9]*\) bytes.*/\1/p')
 avail_pages=$(vm_stat | awk -F: '
-  /Pages free|Pages inactive|Pages speculative/ { gsub(/[ .]/, "", $2); s += $2 }
+  /Pages free|Pages inactive|Pages speculative|Pages purgeable/ { gsub(/[ .]/, "", $2); s += $2 }
   END { print s + 0 }')
 avail_gb=$(( avail_pages * page / 1000000000 ))
 
@@ -38,14 +40,14 @@ if pgrep -x kapitsa >/dev/null 2>&1; then
   exit 1
 fi
 
-if (( avail_gb < 21 )); then
-  echo "refusing to start: ${avail_gb} GB available, this configuration needs about 24 GB." >&2
-  echo "Quit what you are not using and try again. Forcing it here is what leads to swap," >&2
-  echo "unpinned weights and a machine that has to be rebooted." >&2
+if [[ -n "$free_pct" ]] && (( free_pct < 45 )); then
+  echo "refusing to start: memory is ${free_pct}% free (${avail_gb} GB reclaimable), this configuration needs" >&2
+  echo "about 24 GB. Quit what you are not using. Forcing it here is what leads to swap, unpinned weights and a" >&2
+  echo "machine that has to be rebooted." >&2
   exit 1
-elif (( avail_gb < 24 )); then
-  echo "warning: ${avail_gb} GB available, the run wants 24 GB; expect memory pressure" >&2
-  echo "         and 22-28 tok/s once the weights lose their wired status" >&2
+elif [[ -n "$free_pct" ]] && (( free_pct < 65 )); then
+  echo "warning: memory is ${free_pct}% free (${avail_gb} GB reclaimable), the run wants about 24 GB;" >&2
+  echo "         expect pressure and 22-28 tok/s once the weights lose their wired status" >&2
 fi
 
 # swap already in use means the machine was under pressure before the model even started

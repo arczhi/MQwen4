@@ -1,1 +1,0 @@
-prek run --all-files 

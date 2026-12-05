@@ -1,1 +1,0 @@
-{"base": "status.ready.json", "merge_patch": {"config": {"mem_budget_gb": 30}}}

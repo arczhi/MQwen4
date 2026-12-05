@@ -2506,7 +2506,6 @@ int main(int argc, char** argv) {
   if (cmd == "import") return gguf::run_import(argc, argv);
   if (cmd == "doctor") return ni::run_doctor(argc - 2, argv + 2);
   if (ni::api::known_agent(cmd)) return launch_agent(cmd, argc, argv, 2);
-  if (cmd == "bench") return run_bench(argc, argv, 2);
   if (cmd == "update") return run_update(argc, argv, 2);
   if (cmd == "cluster" || cmd == "macs") return run_cluster(argc, argv, 2);
   if (cmd == "stage") return run_stage(argc, argv, 2);

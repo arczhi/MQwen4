@@ -1,9 +1,0 @@
-{
-  "repo": "https://github.com/incoai/splash.git",
-  "tag": "1.5.0",
-  "commit": "cabbad2732b027540f5a141511544e0bb62224b7",
-  "release_binary_sha256": "bf5c552bae97f9875199d5b6e9143e7d7cd5d4be0a0f0e7fe489c939c54bd2b7",
-  "release_metallib_sha256": "0279664b0a60a571878d25e9595815b31b64aaaca0da80cf85aa7715d8d02c76",
-  "release_host_step_metallib_sha256": "dc7d6916fbae274bdcff3f3dcf16838a777ae6772f2457c926d839f13833967d",
-  "kflash_binary_sha256": "d45f8ea7473e9af164b83034b40513eac25b4173a08edd36fc83bbf1a95eaba9"
-}

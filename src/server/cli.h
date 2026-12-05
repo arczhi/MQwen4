@@ -33,10 +33,6 @@ std::string find_in_path(const std::string& name);
 // or one it starts and stops); argv[first] is the first argument after the agent's name
 int launch_agent(const std::string& name, int argc, char** argv, int first);
 
-// kapitsa bench: benchmarks Kapitsa on this Mac with the harness's protocol, saves the result and submits it when
-// asked (bench_cmd.cpp); argv[first] is the first argument after "bench"
-int run_bench(int argc, char** argv, int first);
-
 // kapitsa update: updates this kapitsa to the latest release (update_cmd.cpp); argv[first] is the first argument after
 // "update"
 int run_update(int argc, char** argv, int first);
