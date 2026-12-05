@@ -28,9 +28,26 @@ from. Nothing else in the engine was changed.
 | KV cache | 26 KB/token fp16, so 150k context takes 3.9 GB |
 | Total | about 24.4 GB of the 32 GB, which is why 150k is the configured context |
 
-One decode step reads **1.974 GB**: 0.580 GB of routed experts (8 of 256 per layer) and 1.394 GB of dense weights
-(attention, GDN, hyper-connections, shared expert, LM head). At 66.6 tok/s that is 131 GB/s, or **86% of this
-Mac's bandwidth** — the step is bandwidth-bound, not compute-bound.
+One decode step reads **1.974 GB** of weights: 0.580 GB of routed experts (8 of 256 per layer) and 1.394 GB of
+dense (attention, GDN, hyper-connections, shared expert, LM head). With speculative depth 1 a step is a *cycle*
+that verifies two rows and yields 1.5–1.9 tokens, and it reads about **2.5 GB** — the dense weights once, the
+union of both rows' experts. At 23.5 ms per cycle that is **107 GB/s, or 70% of this Mac's bandwidth**.
+
+An earlier version of this file said 86% and concluded the step was bandwidth-bound with nothing left. That was
+arithmetic, not measurement: it divided the per-token weight total by the token rate, counting the dense weights
+once per token when a cycle reads them once for two. The step is **not** saturated, and the per-kernel profile
+says where the gap is — the small-N GEMVs run at 55% while the wide ones reach 90%:
+
+| Kernel | ms/cycle | Share | Achieved |
+|---|---:|---:|---:|
+| `qmvs_multi` (attention projections, shared expert) | 9.07 | 38% | 85 GB/s (55%) |
+| `moe_gate_up_rows_g64` | 4.98 | 21% | 117 GB/s (76%) |
+| `moe_down_rows_g64` | 2.68 | 11% | 108 GB/s (71%) |
+| `hc_down_sk3_n2_b4` + `hc_up_mix4_c4_b4` | 4.10 | 17% | 83 GB/s (54%) |
+| `qmv2_b4_g64_r4` (LM head, N = 248,320) | 2.08 | 9% | 138 GB/s (90%) |
+
+Two rows against a 2048-wide matrix do not fill ten GPU cores; the LM head reaches 90% because its N is two
+orders of magnitude wider. Splitting K across more threadgroups is the obvious fix and is not in this tree yet.
 
 ## Measured
 

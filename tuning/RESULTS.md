@@ -270,3 +270,39 @@ The weights (20.5 GB) plus the 150k KV cache (3.9 GB) want 24.4 GB. Starting bel
 macOS swaps, the weights lose their wired status, decode drops to 22-28 tok/s and the machine becomes sluggish.
 `run-m5air.sh` now sums free + inactive + speculative pages and refuses below 21 GB, warns below 24 GB, refuses to
 start a second copy (which would need another 24 GB) and notes swap already in use.
+
+## 13. Correction: decode was never at 86% of bandwidth
+
+Round four's headline number was wrong, and it was wrong in the direction that hid the remaining work. It took the
+per-token weight total (1.974 GB), divided it by the token rate (66.6 tok/s) and called the result 131 GB/s, 86% of
+this Mac's 153 GB/s. But a speculative step is a cycle that verifies two rows and emits 1.5-1.9 tokens, so the
+dense weights are read once for two tokens, not once each. The per-cycle byte count is:
+
+| | GB per cycle |
+|---|---:|
+| dense (attention + GDN, hc down/up, shared expert, LM head) | 1.394 |
+| routed experts, union of the verified rows | 0.58 (1 row) / 1.12 (2 rows) |
+| **total** | **1.97 / 2.51** |
+
+At 23.5 ms per cycle that is 84 GB/s for one row and **107 GB/s for two, or 70% of peak** — not 86%. The depth-2
+configuration round four measured (66.6 tok/s) works out to about 100 GB/s, 65%.
+
+The per-kernel profile of the shipped default (`--spec 1`, 289 tokens, 26 steps, 23.744 ms/cycle) shows where the
+missing 30% is:
+
+| Kernel | ms/cycle | Share | Bytes | Achieved |
+|---|---:|---:|---:|---:|
+| `qmvs_multi` | 9.074 | 38.2% | ~0.77 GB | 85 GB/s (55%) |
+| `moe_gate_up_rows_g64` | 4.977 | 21.0% | ~0.58 GB | 117 GB/s (76%) |
+| `moe_down_rows_g64` | 2.681 | 11.3% | ~0.29 GB | 108 GB/s (71%) |
+| `hc_down_sk3_n2_b4` | 2.158 | 9.1% | ~0.34 GB | 83 GB/s (54%) |
+| `hc_up_mix4_c4_b4` | 1.938 | 8.2% | | |
+| `qmv2_b4_g64_r4` (LM head) | 2.081 | 8.8% | 0.286 GB | 138 GB/s (90%) |
+
+The pattern is the matrix width. The LM head has N = 248,320 and reaches 90%; the attention projections and the
+hyper-connections have N in the low thousands and land at 54-55%, because two rows over a narrow matrix do not
+produce enough threadgroups to fill ten GPU cores. Splitting K across threadgroups (and reducing) is the standard
+answer and is the one substantial piece of work left in this tree.
+
+That is the honest state: decode has roughly 25-30% of headroom at short context, the mechanism is understood, and
+it is a kernel job rather than a knob.
