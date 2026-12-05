@@ -1,6 +1,17 @@
-# Qwen4-35B-A3B on an M5 Air, 32 GB
+<p align="center">
+  <img src="docs/assets/mqwen4-logo.png" width="112" alt="MQwen4: a small bear, drawn in one line">
+</p>
 
-A single-purpose build of [Kapitsa](https://github.com/nace-ai/kapitsa): **one model, one machine, measured on that machine.**
+<h1 align="center">MQwen4</h1>
+
+<p align="center"><b>Qwen4-35B-A3B on a MacBook Air M5, 32 GB.</b><br>
+One model, one machine, measured on that machine.</p>
+
+<p align="center">
+  <img src="docs/assets/mqwen4-hero.webp" width="760" alt="A bear at a desk, typing on a laptop">
+</p>
+
+MQwen4 is a single-purpose build of [Kapitsa](https://github.com/nace-ai/kapitsa): **one model, one machine, measured on that machine.**
 
 This is not a general inference engine. The only configuration built, run and measured here is
 **Qwen4-35B-A3B (MLX 4-bit) on a MacBook Air M5, 32 GB, macOS 26.6**. Other models, other quantisations and other
