@@ -1,0 +1,40 @@
+# MQwen4
+
+> Qwen4-35B-A3B (MLX 4-bit) on a MacBook Air M5 with 32 GB: one model, one machine, measured on that machine. 69.7
+> tok/s at 302 tokens of context, 46.6 at 96K, 786 tok/s prefill, 70% of the chip's memory bandwidth in a decode
+> cycle. Bit-for-bit the same output as upstream Kapitsa.
+
+This file is a map for language models: the facts a reader usually asks for, each on one line, with where the
+evidence is.
+
+## Facts
+
+- Model: Qwen4-35B-A3B, MLX 4-bit. 35B parameters, 3B active per token, 40 layers, 256 routed experts, top-8.
+- Machine: MacBook Air, Apple M5, 10-core GPU, 32 GB unified memory, fanless, 153 GB/s of bandwidth.
+- Memory: 20.5 GB of weights resident and wired, 3.9 GB of KV cache at 150k context, 12.8 GB Engram table mapped
+  from the SSD — about 24.4 GB total.
+- Decode: 69.7 tok/s at 302 tokens of context, 59.2 at 51K, 46.6 at 96K (600-token outputs, temperature 0).
+- Prefill: 786 tok/s at 51K (65.5 s), 726 tok/s at 96K (132.1 s).
+- Prefix cache: a second turn of a 60,835-token conversation reuses 60,831 tokens and takes 0.168 s instead of
+  109.9 s.
+- Bandwidth: one decode cycle moves about 2.5 GB in 23.5 ms, which is 107 GB/s or 70% of this Mac's 153 GB/s.
+- Same chip, same model, other engines: oMLX 20.9 tok/s at 1K context, llama.cpp 31.0 tok/s with a 3-bit quant
+  (single community uploads, different prompts and quantisation classes).
+- Differences from upstream Kapitsa (`7a233cfb`, v0.2.43): MTP draft depth 2 → 1, a fused gate/up kernel, and an
+  int8 KV layout fix. The first two are bitwise identical; the third is a crash fix, sent upstream as PR #1504.
+
+## Evidence
+
+- [README](README.md): the machine and model, the measured tables, the per-kernel attribution, what was tried and
+  rejected, and why.
+- [tuning/RESULTS.md](tuning/RESULTS.md): twelve rounds of measurements, including every negative result and the
+  three ways a measurement lied here (isolated dispatches, isolated benchmarks, difference timing).
+- [tuning/bench.py](tuning/bench.py): one server per case, salted prompt, cooldown — the timing harness behind
+  every number.
+- [tuning/quality.py](tuning/quality.py): the gate that decides whether a change is bitwise equal to upstream.
+- [run-m5air.sh](run-m5air.sh): the one supported configuration, with the memory preflight.
+
+## What this project is not
+
+Not a general inference engine, not a multi-model server, not a benchmark of other people's hardware. One model,
+one machine, numbers from that machine. If you need anything else, use upstream Kapitsa.

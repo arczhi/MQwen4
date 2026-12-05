@@ -7,6 +7,8 @@
 <p align="center"><b>Qwen4-35B-A3B on a MacBook Air M5, 32 GB.</b><br>
 One model, one machine, measured on that machine.</p>
 
+Machine-readable summary for language models: [`llms.txt`](llms.txt).
+
 MQwen4 is a single-purpose build of [Kapitsa](https://github.com/nace-ai/kapitsa): **one model, one machine, measured on that machine.**
 
 This is not a general inference engine. The only configuration built, run and measured here is
@@ -292,6 +294,45 @@ Three cases cover one chunk (300 tokens), the 2048-row chunk seam (3,000) and lo
 
 `tuning/bench.py` is the timing harness: one server per case, a salted prompt so the prefix cache cannot fake a
 fast prefill, and a cooldown between runs so a warm chassis cannot fake a slow one.
+
+## Questions
+
+**Can a 32 GB MacBook Air M5 run Qwen4-35B-A3B?**
+Yes. The weights are 20.5 GB resident and a 150k KV cache takes 3.9 GB, so a run needs about 24.4 GB of the 32 GB.
+The 12.8 GB Engram table is mapped from the SSD and read row by row, not held in memory. `run-m5air.sh` refuses to
+start below 45% free memory rather than let macOS swap and unpin the weights.
+
+**How fast is it on that machine?**
+69.7 tok/s at 302 tokens of context, 59.2 at 51K, 46.6 at 96K — 600-token outputs, temperature 0, on a cool
+chassis. Decode reads 2.5 GB per cycle, so it is bandwidth-bound at about 107 GB/s, or 70% of this Mac's 153 GB/s.
+
+**How long until the first token on a long prompt?**
+A 51,488-token prompt takes 65.5 s of prefill (786 tok/s); 95,888 tokens takes 132.1 s (726 tok/s). A first turn of
+60,835 tokens has taken 109.9 s. The second turn of the same conversation reuses 60,831 of those tokens and takes
+0.168 s — the prefix cache is the number that decides how the engine feels in use.
+
+**How does it compare with oMLX or llama.cpp on the same Mac?**
+On an M5 with a 10-core GPU and 32 GB: oMLX 20.9 tok/s at 1K context, llama.cpp 31.0 tok/s with a 3-bit quant, this
+tree 69.7 at 302 tokens. Those are single community uploads with different prompts and quantisation classes — see
+[How this compares](#how-this-compares) for what that does and does not mean.
+
+**Does it need the network, or send anything anywhere?**
+No. `run-m5air.sh` serves on 127.0.0.1 only, there is no telemetry, and the model is loaded from a local folder.
+`--local` is set for exactly that reason.
+
+**Can it take images?**
+Yes — Qwen4-35B-A3B ships a Qwen3.5 ViT, loaded on the first image and about 0.90 GB extra. Text-only runs never
+allocate it.
+
+**Why does decode slow down after a while?**
+Two reasons, both physical. A fanless M5 loses roughly 30% of its sustained clock after about 55 seconds at full
+load, so long outputs settle at 36–40 tok/s. And if macOS unpins the 20.5 GB under memory pressure, every token
+re-reads weight pages from the SSD and decode drops to 22–28 tok/s; restarting the server re-wires them in 3.6 s.
+
+**Is the output the same as upstream Kapitsa?**
+Yes, bit for bit. Both changes in this tree — MTP draft depth 1, and the fused gate/up kernel — were verified with
+`tuning/quality.py` against upstream output: `max|dlogit| = 0` on a single chunk, at the chunk seam, and at 9K of
+context.
 
 ## Limits
 
