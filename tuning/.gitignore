@@ -1,0 +1,5 @@
+logs/
+*.log
+quality/logits-*.bin
+quality/ids-*.txt
+quality/manifest.json
