@@ -153,6 +153,33 @@ These are the A/B figures, measured before depth 1 became the default; the decod
 configuration. Depth 3 and 4 are slower still (53.3 and 34.4 tok/s) and stop reproducing the same text, so they
 are not offered. `--spec 2` restores upstream's behaviour.
 
+### How this compares
+
+Same model, same chip: an M5 with a 10-core GPU and 32 GB of unified memory. Everything here is somebody else's
+published number, kept exactly as they reported it.
+
+| Engine | Quantisation | Decode | Prompt | Source |
+|---|---|---:|---:|---|
+| oMLX v0.8.5 (MTP on) | `oQ4e-mtp`, mixed precision | **20.9 tok/s** at 1K | 680 tok/s at 4K | [omlx.ai session](https://omlx.ai/benchmarks/performance/0j17p9ly), peak memory 13.1 GB |
+| llama.cpp b12977 | `AD-IQ3_S`, 3-bit | **31.0 tok/s** | not reported | [llamaperf report](https://llamaperf.com/report/ea49f7b8-277c-4001-8a3a-2b9b0f0fa9ea) |
+| **this tree** | MLX 4-bit | **69.7 tok/s** at 302 | 786 tok/s at 51K | measured here, above |
+
+Read that carefully before quoting it:
+
+- Those are **single community uploads**, not controlled experiments. The oMLX session is a Python coding prompt at
+  temperature 1; the numbers above are prose at temperature 0 with 600-token outputs. Context lengths differ too.
+- Their quantisations are **not the same class**. The oMLX session peaks at 13.1 GB, against 21.4 GB here, so it is
+  reading fewer bytes per token and still decoding at a third of the rate.
+- The oMLX session's decode rate *rises* with context (20.9 at 1K, 29.8 at 16K), which suggests its 1K figure carries
+  warm-up. This tree's falls (69.7 at 302 to 46.6 at 96K), as a bandwidth-bound decode should.
+
+The cross-check that does not depend on prompt shape: on an M5 Max (128 GB, roughly 3.5x this Mac's bandwidth),
+llama.cpp with MTP reports 118.5 tok/s. Three and a half times the bandwidth for 1.7x the throughput means those
+engines turn bandwidth into tokens at about half the rate this one does.
+
+What those engines have that this one does not: **batched decode** (the oMLX session reports 1x20.9, 2x33.8,
+4x46.3 tok/s aggregate) and a GUI. This tree serves one slot, one request at a time.
+
 ## What changed from upstream
 
 | Change | File | Effect |
