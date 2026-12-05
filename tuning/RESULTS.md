@@ -361,3 +361,36 @@ has that, any "kernel X is at 55%" claim in it should be read as a hypothesis, n
 What is left is therefore one job, not several: replace the 4-bit dequant in the row GEMVs with something that does
 fewer ALU operations per weight — fp16 pairs, or a tensor_ops MMA path with dequantised tiles in shared memory —
 and verify it against `tuning/quality.py` before believing it.
+
+---
+
+# Round seven: fusing gate and up (the one that worked, small)
+
+`moe_gu_rows_impl` called `qmv2_rows` twice, once for the routed experts' gate matrix and once for up. Both read the
+same x and both rebuild the same `xv` (x pre-scaled by 4^-j so the masked codes need no shift) and the same `xsum`
+before the weight loop. `qmv2_rows2` builds them once and walks both matrices in the same pass. Per row the
+operations are the same ones in the same order, so the output is bitwise what the two calls wrote — `quality.py`
+confirms `max|dlogit| = 0` on all three cases.
+
+Six alternating rounds, 289 tokens, `--spec 1`, ms per cycle:
+
+| | r1 | r2 | r3 | r4 | r5 | r6 | median |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| two passes | 22.95 | 23.11 | 22.99 | 23.90 | 23.02 | 23.02 | 23.02 |
+| fused | 22.90 | 22.83 | 22.81 | 22.84 | 22.83 | 22.86 | **22.83** |
+
+0.85% — every fused sample but the first is below every unfused sample but one. End-to-end, single samples on the
+new build: 69.7 tok/s at 302 tokens and 59.2 at 51K, against 67.5 and 56.5 measured before the change (those are
+single samples with a hot chip each; the controlled number is the 0.85% above).
+
+## 17. Why the dequant rewrite is not justified by evidence
+
+The plan was to cut the three operations per weight (mask, int-to-float, fma) to two by changing the accumulation
+scheme. A diagnostic run measured that: with the mask removed from the inner loop — strictly fewer operations —
+the fused kernel got **slower**, 24.1-24.9 ms per cycle against 22.8. The codegen changes with the expression, so
+counting operations does not predict this kernel's time.
+
+That leaves the 30% gap unattributed, and the honest position is that a rewrite would be a guess with a precision
+risk attached (fp16 accumulation would have to pass `max|dlogit| <= 1e-3`, which is tight for a 4096-term dot
+product). The next step is measurement, not code: Metal counter samples to say which unit is busy, then a rewrite
+aimed at whatever that says.

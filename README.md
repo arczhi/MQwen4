@@ -46,6 +46,9 @@ says where the gap is — the small-N GEMVs run at 55% while the wide ones reach
 | `hc_down_sk3_n2_b4` + `hc_up_mix4_c4_b4` | 4.10 | 17% | 83 GB/s (54%) |
 | `qmv2_b4_g64_r4` (LM head, N = 248,320) | 2.08 | 9% | 138 GB/s (90%) |
 
+(The expert gate/up kernel now walks gate and up in one pass over K, sharing the x preparation: bitwise identical,
+0.85% off the cycle.)
+
 Two rows against a 2048-wide matrix do not fill ten GPU cores; the LM head reaches 90% because its N is two
 orders of magnitude wider. Splitting K across more threadgroups is the obvious fix and is not in this tree yet.
 
@@ -63,12 +66,13 @@ model degenerates into repetition and every draft gets accepted (that measuremen
 
 | Context | Output | Decode |
 |---:|---:|---:|
-| 302 | 600 | **67.5 tok/s** |
-| 51K | 600 | **56.5 tok/s** |
-| 96K | 600 | **36.7 tok/s** |
+| 302 | 600 | **69.7 tok/s** |
+| 51K | 600 | **59.2 tok/s** |
+| 96K | 600 | **46.6 tok/s** |
 
-Heat moves these by about 15% either way; the same 51K case has read 49.4 on a hot chassis and 56.5 after a
-cooldown. Treat them as a ceiling for a cold machine, not a constant.
+Heat moves these by about 15% either way, and the 96K case more than that: it has read 36.7 on a hot chassis and
+56.9 after a cooldown, so treat it as a range rather than a point. The 51K case has read 49.4 to 59.2. These are
+ceilings for a cold machine, not constants.
 
 Two conditions matter more than the context length:
 
@@ -153,6 +157,9 @@ Every one of these was measured, not assumed:
 - **int8 KV as the default** — correct after the fix, but 4.9% slower to decode at 30K and 19% slower at 96K, and
   the memory it frees is spent by the planner on larger prefill chunks. Halving the cache does not pay even where
   attention reads dominate, because the dequantisation costs more than the bytes save.
+- **Rewriting the 4-bit dequant** — the inner loop is mask, int-to-float, fma per weight; removing one of the three
+  made the kernel *slower* (24.1-24.9 ms/cycle against 22.8), so operation counts do not predict its time and a
+  rewrite would be a guess. What the gap needs first is Metal counter samples, not code.
 - **Retiling the row GEMVs** — 2, 4 and 8 output rows per threadgroup all measured, 4 is the optimum (2 rows is 4%
   worse, 8 within noise). The block height is not what holds `qmvs_multi` back.
 - **Pinning the prefill chunk** — no effect on fp16: 1024, 1536 and 2048 all land inside the round-to-round drift,
