@@ -15,9 +15,20 @@ This is not a general inference engine. The only configuration built, run and me
 **Qwen4-35B-A3B (MLX 4-bit) on a MacBook Air M5, 32 GB, macOS 26.6**. Other models, other quantisations and other
 Macs are untested in this tree; if you need them, use upstream.
 
-Upstream commit: `7a233cfb` (v0.2.43). This tree adds three things on top: a correctness fix for the int8 KV
-layout, a default speculative depth that suits this model, and the measurement harness every number below came
-from. Nothing else in the engine was changed.
+## Where this comes from
+
+MQwen4 is an independent project that started from [Kapitsa](https://github.com/nace-ai/kapitsa) at commit
+`7a233cfb` (v0.2.43), Apache-2.0, and it keeps that licence. Kapitsa is the engine; what is here is that engine
+configured, measured and trimmed for one model on one machine.
+
+This tree adds three things on top of that commit: a default speculative depth that suits this model, a fused
+gate/up kernel in the decode path, and the measurement harness every number below came from. The int8 KV layout fix
+this project started with was merged upstream as
+[nace-ai/kapitsa#1504](https://github.com/nace-ai/kapitsa/pull/1504). Nothing else in the engine was changed, and
+every change that was kept is bitwise identical to what upstream produces — `tuning/quality.py` is the gate.
+
+If you want the engine for other models, other quantisations or other Macs, use upstream. This repository is not a
+fork of it in the sense of tracking it: it is a derivative that will not merge upstream changes wholesale.
 
 ## The machine and the model
 

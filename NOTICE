@@ -1,0 +1,17 @@
+MQwen4
+Copyright 2026 the MQwen4 authors
+
+This product is a derivative work of Kapitsa (https://github.com/nace-ai/kapitsa),
+Copyright the Kapitsa authors, licensed under the Apache License, Version 2.0.
+The derivation point is commit 7a233cfb (v0.2.43); see README.md, "Where this comes from".
+
+Files added or changed relative to that commit:
+
+  src/model/qwen4_exp.h        default MTP draft depth 2 -> 1
+  src/kernels/quant.h          qmv2_rows2: gate and up in one pass over K
+  src/kernels/verify.metal     moe_gate_up_rows_g64 uses it
+  src/server/{cli.h,main.cpp}  `kapitsa bench` removed
+  tools/ni_run.cpp, tools/bench_qmvs.cpp, tuning/, run-m5air.sh, llms.txt
+
+The Apache License 2.0 text is in LICENSE. Third-party notices for the vendored
+dependencies are in THIRD_PARTY_NOTICES, unchanged from upstream.
