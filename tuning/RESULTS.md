@@ -495,3 +495,38 @@ how the kernels are scheduled against each other — which is what the engine's 
 does for prefill (two dependent chains side by side, a latency-bound step waiting under a GEMM step). Decode runs
 one chain, so nothing overlaps it. Making the two verify rows into two chains is the one idea here that has not been
 tried, and it is a scheduling change, not a kernel one.
+
+---
+
+# Round ten: two doors that were already closed
+
+## 20. Two chains for the two verify rows: not available
+
+The suggestion at the end of round nine was to run the verify's two token rows as two chains, the way prefill runs
+two through `play_pair` and hides a latency-bound step under a GEMM step. Reading the encoding, the rows are
+already parallel: `qmvs_multi` is dispatched with grid (R, tg) and the expert kernels with (row tiles, slots, R), so
+both rows are in the same dispatch and the GPU is free to interleave their threadgroups. Two chains would encode
+the same work as two dispatches, and `NI_DUP` already says what an extra dispatch costs: its full time.
+
+`play_pair` works in prefill because there is a *next chunk* to put beside the current one. Decode has one chunk. The
+mechanism has nothing to pair.
+
+## 21. The tensor_ops expert path is already on
+
+`moe_qtm()` defaults to `qmt_on()`, `qmt_on()` requires `matrix_units()` and macOS 26, and this Mac's startup log
+carries `NI_QMT: dense prefill GEMMs on tensor_ops`. So the 64-row tensor_ops tile — the one that was accepted as a
+quality trade upstream for 1.25x prefill — has been in use in every number in this file. Setting `NI_MOE_QTM=1`
+changes nothing, which is why `quality.py` reports `max|dlogit| = 0` with it: both runs take the same path. There is
+no 25% sitting behind that flag.
+
+## 22. Where the search stands after ten rounds
+
+Measured, in the cycle, all negative: 2 and 8 rows per threadgroup, x staged in threadgroup memory, the pair kernel
+for a 2-row verify, 128 threads per threadgroup, int8 KV at 3K and at 96K, prefill chunk sizes from 1024 to 4096,
+ANE projections, dispatch fusion. Measured, positive: one MTP draft instead of two (+11.8% at short context,
+byte-identical), the gate/up fusion (+0.85%, byte-identical), and `--idle-unload 0` for the reload stall.
+
+The engine runs at 70% of this Mac's bandwidth in a decode cycle and at 786 tok/s of prefill at 51K, with the
+tensor_ops tile already in use. What is left is either a quality trade (4-bit for the 8-bit hyper-connections and
+shared expert, about 10% of the bytes) or a scheduling problem that needs counter samples to state precisely. Both
+are decisions for the owner of the machine, not something to slip into a commit.
