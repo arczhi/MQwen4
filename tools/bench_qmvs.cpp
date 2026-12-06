@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <vector>
 
 #include "metal/gpu.h"
@@ -30,7 +31,67 @@ struct QmvtParams {
 
 }  // namespace
 
+// A kernel that only reads: same access pattern as a GEMV over the weights, none of the dequantisation. It answers
+// whether the 107 GB/s a decode cycle reaches is the machine's practical limit for streaming a 20 GB weight set, or
+// whether the kernels are leaving bandwidth on the table.
+static const char* kStream = R"(
+#include <metal_stdlib>
+using namespace metal;
+kernel void bench_stream(const device uint4* w [[buffer(0)]], device float* out [[buffer(1)]],
+                         constant uint& n [[buffer(2)]], uint gid [[thread_position_in_grid]]) {
+  if (gid >= n) return;
+  const uint4 v = w[gid];
+  if ((v.x ^ v.y ^ v.z ^ v.w) == 0xdeadbeefu) out[0] = 1.0f;  // keeps the read alive
+}
+)";
+
+static int stream_main(int iters) {
+  fprintf(stderr, "stream source: %zu bytes\n", strlen(kStream));
+  Gpu& g = Gpu::get();
+  g.compile_extra("bench_stream", kStream);  // a library of its own, so the engine's source is untouched
+  Pipeline pipe = g.pipeline("bench_stream");
+  struct Case { const char* name; size_t bytes; };
+  const Case cases[] = {{"4 MB", size_t(4) * 1024 * 1024},
+                        {"8 MB", size_t(8) * 1024 * 1024},
+                        {"16 MB", size_t(16) * 1024 * 1024},
+                        {"32 MB", size_t(32) * 1024 * 1024},
+                        {"64 MB", size_t(64) * 1024 * 1024},
+                        {"128 MB", size_t(128) * 1024 * 1024},
+                        {"256 MB", size_t(256) * 1024 * 1024},
+                        {"512 MB", size_t(512) * 1024 * 1024},
+                        {"1024 MB", size_t(1024) * 1024 * 1024}};
+  Buffer out = g.alloc(256, "sink");
+  printf("streaming read, no dequantisation\n");
+  for (const Case& c : cases) {
+    Buffer w = g.alloc(c.bytes, "stream_w", false);  // contents do not matter: this only reads
+    const uint32_t n = uint32_t(c.bytes / 16);
+    auto encode = [&](int k) {
+      auto e = g.begin();
+      e->use(pipe);
+      for (int i = 0; i < k; ++i) {
+        e->buf(0, w);
+        e->buf(1, out);
+        e->val(2, n);
+        e->dispatch((n + 255) / 256, 1, 1, 256);
+      }
+      e->commit_and_wait();
+      return e->gpu_ms();
+    };
+    encode(3);
+    const double ms = encode(iters);
+    const double per = ms / iters;
+    const double ideal = double(c.bytes) / 153e6;  // ms at this chip's peak
+    printf("  %-10s %7.3f ms/pass  %6.1f GB/s  ramp %6.3f ms\n", c.name, per,
+           double(c.bytes) / (per * 1e6), per - ideal);
+    g.release(w);
+  }
+  g.release(out);
+  printf("  (153 GB/s is the chip's peak; a 4-bit GEMV adds dequantisation on top of this)\n");
+  return 0;
+}
+
 int main(int argc, char** argv) {
+  if (argc > 1 && std::string(argv[1]) == "--stream") return stream_main(argc > 2 ? atoi(argv[2]) : 40);
   const uint32_t N = argc > 1 ? uint32_t(atoi(argv[1])) : 8192;
   const uint32_t K = argc > 2 ? uint32_t(atoi(argv[2])) : 4096;
   const int iters = argc > 3 ? atoi(argv[3]) : 60;
